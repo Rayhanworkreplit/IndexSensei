@@ -196,7 +196,7 @@ def start_check():
     # Start processing in background thread
     def run_checker():
         try:
-            add_log_message(f"Starting high-performance bulk index check with {concurrency} concurrent workers...")
+            add_log_message(f"🚀 Starting UNLIMITED bulletproof index check with {concurrency} concurrent workers...")
             asyncio.run(checker.run_bulk_with_progress_fast(
                 uploaded_file, 
                 output_file, 
