@@ -1,0 +1,19 @@
+# Sample URLs for testing the Bulk Google Index Checker
+# Add your URLs here (one per line)
+# Comments starting with # are ignored
+# Protocol (https://) is optional and will be added automatically
+
+# Popular websites (should be indexed)
+https://example.com
+https://github.com
+https://stackoverflow.com
+
+# Specific pages
+https://httpbin.org/get
+https://docs.python.org/3/
+
+# Domain without protocol (will be converted to https://)
+google.com
+
+# Example of a URL that likely won't be indexed
+https://nonexistent-domain-for-testing-12345.com

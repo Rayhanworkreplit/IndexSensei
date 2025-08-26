@@ -1,0 +1,385 @@
+import csv
+import time
+import random
+import asyncio
+import re
+import logging
+from pathlib import Path
+from urllib.parse import quote_plus, urlparse
+from bs4 import BeautifulSoup
+from playwright.async_api import async_playwright
+
+logger = logging.getLogger(__name__)
+
+# Markers that indicate no results found
+NOT_INDEXED_MARKERS = [
+    "did not match any documents",
+    "no results found", 
+    "make sure all words are spelled correctly",
+    "try different keywords",
+    "your search did not match any documents",
+    "no pages were found"
+]
+
+# User agents for rotation
+USER_AGENTS = [
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/119.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36",
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+]
+
+def parse_results_count(html: str) -> int:
+    """Parse the number of search results from Google SERP"""
+    soup = BeautifulSoup(html, "lxml")
+    
+    # Try to find result stats
+    for selector in ["#result-stats", "div#result-stats", ".result-stats"]:
+        stat = soup.select_one(selector)
+        if stat:
+            text = stat.get_text(" ", strip=True)
+            # Look for numbers in format "About 1,234 results"
+            nums = re.findall(r"([\d,]+)", text)
+            if nums:
+                try:
+                    # Take the first number found
+                    return int(nums[0].replace(",", ""))
+                except ValueError:
+                    continue
+    
+    # Fallback: count organic result containers
+    result_selectors = [
+        "div.g",  # Classic Google result container
+        "div[data-sokoban-container]",  # New result container
+        ".tF2Cxc",  # Another result container class
+        "div.yuRUbf"  # Link container in results
+    ]
+    
+    for selector in result_selectors:
+        results = soup.select(selector)
+        if results and len(results) > 0:
+            return len(results)
+    
+    # Last fallback: count any links in search results
+    search_links = soup.select("#search a[href*='http']")
+    return len([link for link in search_links if not any(x in (link.get('href') or '') for x in ['google.com', 'youtube.com/results'])])
+
+async def handle_consent_dialog(page):
+    """Handle Google consent dialogs"""
+    consent_selectors = [
+        'button:has-text("I agree")',
+        'button:has-text("Accept all")', 
+        'button:has-text("Accept All")',
+        'button:has-text("Accepter tout")',  # French
+        'button:has-text("Aceptar todo")',   # Spanish
+        '#L2AGLb',  # Legacy consent button ID
+        'button[aria-label*="Accept"]',
+        'button[data-ved][jsaction*="accept"]'
+    ]
+    
+    for selector in consent_selectors:
+        try:
+            element = await page.query_selector(selector)
+            if element and await element.is_visible():
+                await element.click()
+                await page.wait_for_load_state("domcontentloaded", timeout=5000)
+                logger.debug(f"Clicked consent button: {selector}")
+                return True
+        except Exception as e:
+            logger.debug(f"Consent selector {selector} failed: {e}")
+            continue
+    
+    return False
+
+async def google_search_query(page, query: str) -> tuple[bool, int]:
+    """Perform a Google search query and analyze results"""
+    try:
+        # Construct search URL
+        search_url = f"https://www.google.com/search?q={quote_plus(query)}&hl=en&num=10"
+        logger.debug(f"Searching: {search_url}")
+        
+        # Navigate to Google search
+        await page.goto(search_url, wait_until="domcontentloaded", timeout=30000)
+        
+        # Handle consent dialog if present
+        await handle_consent_dialog(page)
+        
+        # Wait a bit for dynamic content
+        await page.wait_for_timeout(2000)
+        
+        # Get page content
+        html = await page.content()
+        
+        # Check for "no results" indicators
+        html_lower = html.lower()
+        for marker in NOT_INDEXED_MARKERS:
+            if marker in html_lower:
+                logger.debug(f"Found no-results marker: {marker}")
+                return False, 0
+        
+        # Parse result count
+        result_count = parse_results_count(html)
+        is_indexed = result_count > 0
+        
+        logger.debug(f"Query '{query}' returned {result_count} results")
+        return is_indexed, result_count
+        
+    except Exception as e:
+        logger.error(f"Error in Google search for '{query}': {e}")
+        return False, 0
+
+async def check_url_indexing(playwright, url: str) -> dict:
+    """Check if a URL is indexed using multiple verification methods"""
+    logger.info(f"Checking indexing status for: {url}")
+    
+    # Launch browser
+    browser = await playwright.chromium.launch(
+        headless=True,
+        args=['--no-sandbox', '--disable-blink-features=AutomationControlled']
+    )
+    
+    # Create context with random user agent
+    user_agent = random.choice(USER_AGENTS)
+    context = await browser.new_context(
+        user_agent=user_agent,
+        viewport={'width': 1920, 'height': 1080}
+    )
+    
+    page = await context.new_page()
+    
+    try:
+        # Parse URL components
+        parsed = urlparse(url)
+        domain = parsed.netloc.replace("www.", "")
+        path = parsed.path.strip("/")
+        
+        # Prepare multiple check queries
+        queries = []
+        
+        # 1. Site search with exact path
+        if path:
+            site_query = f"site:{domain}{parsed.path}"
+        else:
+            site_query = f"site:{domain}"
+        queries.append(("site_search", site_query))
+        
+        # 2. Quoted exact URL
+        quoted_query = f'"{url}"'
+        queries.append(("quoted_url", quoted_query))
+        
+        # 3. Domain + path terms (if path exists)
+        if path:
+            # Extract meaningful path terms
+            path_terms = [term for term in path.split('/') if term and len(term) > 2]
+            if path_terms:
+                domain_path_query = f'{domain} {" ".join(path_terms[:3])}'  # Limit to first 3 terms
+                queries.append(("domain_path", domain_path_query))
+        
+        # If no path, add a general site search as third query
+        if len(queries) < 3:
+            queries.append(("site_general", f"site:{domain}"))
+        
+        # Execute all queries
+        results = []
+        for query_type, query in queries:
+            indexed, count = await google_search_query(page, query)
+            results.append((query_type, indexed, count, query))
+            
+            # Small delay between queries
+            await asyncio.sleep(random.uniform(1, 3))
+        
+        # Analyze results using majority vote
+        positive_results = sum(1 for _, indexed, _, _ in results if indexed)
+        total_checks = len(results)
+        
+        # Determine indexing status
+        is_indexed = positive_results >= 2  # 2/3 majority
+        
+        # Determine confidence level
+        if positive_results == total_checks:
+            confidence = "HIGH"
+        elif positive_results >= total_checks // 2:
+            confidence = "MEDIUM" 
+        else:
+            confidence = "LOW"
+        
+        # Get maximum page count
+        max_count = max((count for _, _, count, _ in results), default=0)
+        
+        # Prepare detailed result
+        result = {
+            "url": url,
+            "indexed": is_indexed,
+            "confidence": confidence,
+            "page_count": max_count,
+            "total_checks": total_checks,
+            "positive_checks": positive_results,
+            "checks": {
+                query_type: {"indexed": indexed, "count": count, "query": query}
+                for query_type, indexed, count, query in results
+            },
+            "status": "SUCCESS"
+        }
+        
+        logger.info(f"URL {url}: {'INDEXED' if is_indexed else 'NOT INDEXED'} ({confidence} confidence, {positive_results}/{total_checks} checks positive)")
+        return result
+        
+    except Exception as e:
+        logger.error(f"Error checking {url}: {e}")
+        return {
+            "url": url,
+            "indexed": False,
+            "confidence": "ERROR",
+            "page_count": 0,
+            "total_checks": 0,
+            "positive_checks": 0,
+            "checks": {},
+            "status": f"ERROR: {str(e)}"
+        }
+    
+    finally:
+        await context.close()
+        await browser.close()
+
+def read_urls_from_file(filepath: str) -> list[str]:
+    """Read and validate URLs from text file"""
+    urls = []
+    
+    with open(filepath, 'r', encoding='utf-8') as f:
+        for line_num, line in enumerate(f, 1):
+            line = line.strip()
+            
+            # Skip empty lines and comments
+            if not line or line.startswith('#'):
+                continue
+            
+            # Add protocol if missing
+            if not line.startswith(('http://', 'https://')):
+                line = 'https://' + line
+            
+            urls.append(line)
+    
+    return urls
+
+def write_csv_header(filepath: str):
+    """Write CSV header"""
+    with open(filepath, 'w', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f)
+        writer.writerow([
+            'url', 'indexed', 'confidence', 'page_count', 
+            'positive_checks', 'total_checks', 'site_search',
+            'quoted_url', 'domain_path', 'status', 'timestamp'
+        ])
+
+def append_result_to_csv(filepath: str, result: dict):
+    """Append a single result to CSV file"""
+    timestamp = time.strftime('%Y-%m-%d %H:%M:%S')
+    
+    # Extract check results
+    checks = result.get('checks', {})
+    site_search = checks.get('site_search', {}).get('indexed', False)
+    quoted_url = checks.get('quoted_url', {}).get('indexed', False) 
+    domain_path = checks.get('domain_path', {}).get('indexed', False)
+    
+    row = [
+        result['url'],
+        result['indexed'],
+        result['confidence'], 
+        result['page_count'],
+        result['positive_checks'],
+        result['total_checks'],
+        site_search,
+        quoted_url,
+        domain_path,
+        result['status'],
+        timestamp
+    ]
+    
+    with open(filepath, 'a', newline='', encoding='utf-8') as f:
+        writer = csv.writer(f)
+        writer.writerow(row)
+
+async def run_bulk_check(input_file: str, output_file: str, min_delay: int = 8, max_delay: int = 15):
+    """Run bulk URL indexing check"""
+    urls = read_urls_from_file(input_file)
+    
+    if not urls:
+        raise ValueError("No valid URLs found in input file")
+    
+    logger.info(f"Starting bulk check for {len(urls)} URLs")
+    
+    # Initialize CSV file
+    write_csv_header(output_file)
+    
+    async with async_playwright() as playwright:
+        for i, url in enumerate(urls, 1):
+            logger.info(f"Processing {i}/{len(urls)}: {url}")
+            
+            # Check the URL
+            result = await check_url_indexing(playwright, url)
+            
+            # Write result immediately to CSV
+            append_result_to_csv(output_file, result)
+            
+            # Add delay between requests (except for last URL)
+            if i < len(urls):
+                delay = random.randint(min_delay, max_delay)
+                logger.debug(f"Waiting {delay} seconds before next check...")
+                await asyncio.sleep(delay)
+    
+    logger.info(f"Bulk check completed. Results saved to {output_file}")
+
+async def run_bulk_with_progress(input_file: str, output_file: str, min_delay: int = 8, max_delay: int = 15, progress_callback=None):
+    """Run bulk check with progress callback"""
+    urls = read_urls_from_file(input_file)
+    
+    if not urls:
+        raise ValueError("No valid URLs found in input file")
+    
+    logger.info(f"Starting bulk check for {len(urls)} URLs")
+    
+    # Initialize CSV file  
+    write_csv_header(output_file)
+    
+    async with async_playwright() as playwright:
+        for i, url in enumerate(urls, 1):
+            # Update progress
+            if progress_callback:
+                progress_callback(i-1, len(urls), url)
+            
+            logger.info(f"Processing {i}/{len(urls)}: {url}")
+            
+            # Check the URL
+            result = await check_url_indexing(playwright, url)
+            
+            # Write result immediately to CSV
+            append_result_to_csv(output_file, result)
+            
+            # Update progress with result
+            if progress_callback:
+                progress_callback(i, len(urls), url, result)
+            
+            # Add delay between requests (except for last URL)
+            if i < len(urls):
+                delay = random.randint(min_delay, max_delay)
+                logger.debug(f"Waiting {delay} seconds before next check...")
+                await asyncio.sleep(delay)
+    
+    logger.info(f"Bulk check completed. Results saved to {output_file}")
+
+if __name__ == "__main__":
+    import argparse
+    
+    parser = argparse.ArgumentParser(description='Bulk Google Index Checker')
+    parser.add_argument('--input', '-i', default='urls.txt', help='Input file with URLs')
+    parser.add_argument('--output', '-o', default='index_results.csv', help='Output CSV file')
+    parser.add_argument('--min-delay', type=int, default=8, help='Minimum delay between checks (seconds)')
+    parser.add_argument('--max-delay', type=int, default=15, help='Maximum delay between checks (seconds)')
+    parser.add_argument('--verbose', '-v', action='store_true', help='Verbose logging')
+    
+    args = parser.parse_args()
+    
+    if args.verbose:
+        logging.getLogger().setLevel(logging.DEBUG)
+    
+    asyncio.run(run_bulk_check(args.input, args.output, args.min_delay, args.max_delay))

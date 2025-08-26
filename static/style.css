@@ -1,0 +1,228 @@
+/* Custom styles for the Index Checker app */
+
+.log-container {
+    height: 300px;
+    overflow-y: auto;
+    background-color: var(--bs-dark);
+    border: 1px solid var(--bs-border-color);
+    border-radius: 0.375rem;
+    padding: 1rem;
+    font-family: 'Courier New', monospace;
+    font-size: 0.875rem;
+}
+
+.log-entry {
+    margin-bottom: 0.25rem;
+    color: var(--bs-light);
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.log-entry:last-child {
+    margin-bottom: 0;
+}
+
+.stat-box {
+    text-align: center;
+    padding: 0.5rem;
+}
+
+.stat-number {
+    font-size: 1.5rem;
+    font-weight: bold;
+    line-height: 1;
+}
+
+.stat-label {
+    font-size: 0.75rem;
+    color: var(--bs-secondary);
+    text-transform: uppercase;
+    letter-spacing: 0.5px;
+}
+
+.summary-stat {
+    text-align: center;
+    padding: 0.5rem;
+    background-color: var(--bs-dark);
+    border-radius: 0.375rem;
+    border: 1px solid var(--bs-border-color);
+}
+
+.confidence-bars {
+    font-size: 0.875rem;
+}
+
+.feature-box {
+    text-align: center;
+    padding: 1rem;
+}
+
+.feature-box i {
+    font-size: 2rem;
+    display: block;
+}
+
+.navbar {
+    background-color: var(--bs-dark);
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+.progress {
+    background-color: var(--bs-secondary);
+}
+
+.card {
+    border: 1px solid var(--bs-border-color);
+}
+
+.card-header {
+    background-color: var(--bs-dark);
+    border-bottom: 1px solid var(--bs-border-color);
+}
+
+/* Custom scrollbar for webkit browsers */
+.log-container::-webkit-scrollbar {
+    width: 8px;
+}
+
+.log-container::-webkit-scrollbar-track {
+    background: var(--bs-secondary);
+    border-radius: 4px;
+}
+
+.log-container::-webkit-scrollbar-thumb {
+    background: var(--bs-light);
+    border-radius: 4px;
+}
+
+.log-container::-webkit-scrollbar-thumb:hover {
+    background: var(--bs-primary);
+}
+
+/* Responsive adjustments */
+@media (max-width: 768px) {
+    .stat-box {
+        margin-bottom: 1rem;
+    }
+    
+    .feature-box {
+        margin-bottom: 1rem;
+    }
+    
+    .log-container {
+        height: 200px;
+    }
+}
+
+/* Animation for progress updates */
+.progress-bar {
+    transition: width 0.3s ease;
+}
+
+.stat-number {
+    transition: all 0.2s ease;
+}
+
+/* Highlight effect for updated stats */
+.stat-number.updated {
+    animation: highlight 0.5s ease;
+}
+
+@keyframes highlight {
+    0% { transform: scale(1); }
+    50% { transform: scale(1.1); }
+    100% { transform: scale(1); }
+}
+
+/* Alert positioning */
+.alert {
+    margin-bottom: 1rem;
+    z-index: 1050;
+}
+
+/* Form validation styles */
+.form-control:invalid {
+    border-color: var(--bs-danger);
+}
+
+.form-control:valid {
+    border-color: var(--bs-success);
+}
+
+/* Loading spinner for buttons */
+.btn .fa-spinner {
+    animation: spin 1s linear infinite;
+}
+
+@keyframes spin {
+    0% { transform: rotate(0deg); }
+    100% { transform: rotate(360deg); }
+}
+
+/* Dark theme code blocks */
+pre code {
+    background-color: var(--bs-dark);
+    color: var(--bs-light);
+    padding: 1rem;
+    border-radius: 0.375rem;
+    display: block;
+    overflow-x: auto;
+}
+
+/* Custom button styles */
+.btn-outline-secondary {
+    border-color: var(--bs-border-color);
+}
+
+.btn-outline-secondary:hover {
+    background-color: var(--bs-secondary);
+    border-color: var(--bs-secondary);
+}
+
+/* File upload styling */
+.form-control[type="file"] {
+    padding: 0.5rem;
+}
+
+/* Improved spacing */
+.container {
+    max-width: 1400px;
+}
+
+.card-body {
+    padding: 1.5rem;
+}
+
+/* Status indicators */
+.text-success {
+    color: var(--bs-success) !important;
+}
+
+.text-danger {
+    color: var(--bs-danger) !important;
+}
+
+.text-warning {
+    color: var(--bs-warning) !important;
+}
+
+.text-info {
+    color: var(--bs-info) !important;
+}
+
+/* Background variants for summary cards */
+.bg-success-subtle {
+    background-color: rgba(var(--bs-success-rgb), 0.1);
+}
+
+.bg-danger-subtle {
+    background-color: rgba(var(--bs-danger-rgb), 0.1);
+}
+
+.bg-warning-subtle {
+    background-color: rgba(var(--bs-warning-rgb), 0.1);
+}
+
+.bg-info-subtle {
+    background-color: rgba(var(--bs-info-rgb), 0.1);
+}
