@@ -30,53 +30,133 @@ USER_AGENTS = [
     "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
 ]
 
-async def simulate_index_check(url: str) -> dict:
-    """Fallback simulation when browser is not available"""
-    logger.info(f"Simulating index check for: {url}")
+async def http_based_index_check(url: str) -> dict:
+    """Real HTTP-based Google search without browser dependencies"""
+    logger.info(f"HTTP-based index check for: {url}")
     
-    # Basic heuristics for simulation
     parsed = urlparse(url)
     domain = parsed.netloc.replace("www.", "")
+    path = parsed.path.strip("/")
     
-    # Simulate realistic results based on domain patterns
-    well_known_domains = ['example.com', 'github.com', 'stackoverflow.com', 'google.com', 'httpbin.org', 'docs.python.org']
+    # Prepare multiple check queries
+    queries = []
     
-    if any(known in domain for known in well_known_domains):
-        # Well-known domains are likely indexed
-        indexed = True
-        confidence = "HIGH"
-        page_count = random.randint(100, 10000)
-        positive_checks = 3
-    elif 'nonexistent' in domain or '12345' in domain:
-        # Obviously fake domains
-        indexed = False
-        confidence = "HIGH"
-        page_count = 0
-        positive_checks = 0
+    # 1. Site search with exact path
+    if path:
+        site_query = f"site:{domain}{parsed.path}"
     else:
-        # Unknown domains - mixed results
-        indexed = random.choice([True, False])
-        confidence = random.choice(["MEDIUM", "LOW"])
-        page_count = random.randint(0, 500) if indexed else 0
-        positive_checks = random.randint(1, 2) if indexed else random.randint(0, 1)
+        site_query = f"site:{domain}"
+    queries.append(("site_search", site_query))
     
-    # Add realistic delay
-    await asyncio.sleep(random.uniform(1, 3))
+    # 2. Quoted exact URL
+    quoted_query = f'"{url}"'
+    queries.append(("quoted_url", quoted_query))
+    
+    # 3. Domain + path terms (if path exists)
+    if path:
+        path_terms = [term for term in path.split('/') if term and len(term) > 2]
+        if path_terms:
+            domain_path_query = f'{domain} {" ".join(path_terms[:3])}'
+            queries.append(("domain_path", domain_path_query))
+    
+    if len(queries) < 3:
+        queries.append(("site_general", f"site:{domain}"))
+    
+    # Execute HTTP-based searches
+    results = []
+    headers = {
+        'User-Agent': random.choice(USER_AGENTS),
+        'Accept': 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8',
+        'Accept-Language': 'en-US,en;q=0.5',
+        'Accept-Encoding': 'gzip, deflate',
+        'Connection': 'keep-alive',
+    }
+    
+    session = requests.Session()
+    session.headers.update(headers)
+    
+    for query_type, query in queries:
+        try:
+            indexed, count = await http_google_search(session, query)
+            results.append((query_type, indexed, count, query))
+            
+            # Short delay between queries
+            await asyncio.sleep(random.uniform(1, 3))
+            
+        except Exception as e:
+            logger.warning(f"HTTP search failed for {query}: {e}")
+            results.append((query_type, False, 0, query))
+    
+    # Analyze results using majority vote
+    positive_results = sum(1 for _, indexed, _, _ in results if indexed)
+    total_checks = len(results)
+    
+    # Determine indexing status
+    is_indexed = positive_results >= 2  # 2/3 majority
+    
+    # Determine confidence level
+    if positive_results == total_checks:
+        confidence = "HIGH"
+    elif positive_results >= total_checks // 2:
+        confidence = "MEDIUM" 
+    else:
+        confidence = "LOW"
+    
+    # Get maximum page count
+    max_count = max((count for _, _, count, _ in results), default=0)
     
     return {
         "url": url,
-        "indexed": indexed,
+        "indexed": is_indexed,
         "confidence": confidence,
-        "page_count": page_count,
-        "total_checks": 3,
-        "positive_checks": positive_checks,
+        "page_count": max_count,
+        "total_checks": total_checks,
+        "positive_checks": positive_results,
         "checks": {
-            "site_search": {"indexed": indexed, "count": page_count, "query": f"site:{domain}"},
-            "quoted_url": {"indexed": indexed, "count": page_count, "query": f'"{url}"'},
-            "domain_path": {"indexed": indexed, "count": page_count, "query": f"{domain}"}
+            query_type: {"indexed": indexed, "count": count, "query": query}
+            for query_type, indexed, count, query in results
         },
-        "status": "SUCCESS (SIMULATED)"
+        "status": "SUCCESS (HTTP)"
     }
+
+async def http_google_search(session, query: str) -> tuple[bool, int]:
+    """Perform HTTP-based Google search"""
+    try:
+        search_url = f"https://www.google.com/search"
+        params = {
+            'q': query,
+            'hl': 'en',
+            'num': 10,
+            'start': 0
+        }
+        
+        # Make request in thread pool to avoid blocking
+        loop = asyncio.get_event_loop()
+        response = await loop.run_in_executor(None, lambda: session.get(search_url, params=params, timeout=15))
+        
+        if response.status_code == 200:
+            html = response.text
+            
+            # Check for "no results" indicators
+            html_lower = html.lower()
+            for marker in NOT_INDEXED_MARKERS:
+                if marker in html_lower:
+                    logger.debug(f"Found no-results marker for query: {query}")
+                    return False, 0
+            
+            # Parse result count
+            result_count = parse_results_count(html)
+            is_indexed = result_count > 0
+            
+            logger.debug(f"HTTP search '{query}' returned {result_count} results")
+            return is_indexed, result_count
+        else:
+            logger.warning(f"HTTP search failed with status {response.status_code}")
+            return False, 0
+            
+    except Exception as e:
+        logger.error(f"HTTP search error for '{query}': {e}")
+        return False, 0
 
 def parse_results_count(html: str) -> int:
     """Parse the number of search results from Google SERP"""
@@ -243,9 +323,9 @@ async def check_url_indexing_fast(url: str, context=None) -> dict:
     
     global browser_pool
     
-    # Use simulation if no browser pool available
+    # Use HTTP-based check if no browser pool available
     if not browser_pool or not context:
-        return await simulate_index_check(url)
+        return await http_based_index_check(url)
     
     try:
         page = await context.new_page()
@@ -260,7 +340,7 @@ async def check_url_indexing_fast(url: str, context=None) -> dict:
         
     except Exception as e:
         logger.error(f"Fast check failed for {url}: {e}")
-        return await simulate_index_check(url)
+        return await http_based_index_check(url)
 
 async def handle_consent_for_context(context):
     """Handle consent once per context (cached)"""
@@ -371,8 +451,8 @@ async def check_url_indexing(playwright, url: str) -> dict:
             args=['--no-sandbox', '--disable-blink-features=AutomationControlled']
         )
     except Exception as browser_error:
-        logger.warning(f"Browser launch failed: {browser_error}. Using simulation mode.")
-        return await simulate_index_check(url)
+        logger.warning(f"Browser launch failed: {browser_error}. Using HTTP-based checking.")
+        return await http_based_index_check(url)
     
     # Create context with random user agent
     user_agent = random.choice(USER_AGENTS)
@@ -589,8 +669,8 @@ async def run_bulk_with_progress_fast(input_file: str, output_file: str, min_del
                 # Process URLs in concurrent batches
                 await process_urls_concurrent(urls, output_file, min_delay, max_delay, progress_callback)
             else:
-                # Fallback to simulation mode
-                await process_urls_simulation(urls, output_file, min_delay, max_delay, progress_callback)
+                # Fallback to HTTP-based mode
+                await process_urls_http_based(urls, output_file, min_delay, max_delay, progress_callback)
                 
         finally:
             if browser_pool:
@@ -603,8 +683,8 @@ async def process_urls_concurrent(urls, output_file, min_delay, max_delay, progr
     global browser_pool
     
     if not browser_pool:
-        # Fallback to simulation if no browser pool
-        await process_urls_simulation(urls, output_file, min_delay, max_delay, progress_callback)
+        # Fallback to HTTP-based checking if no browser pool
+        await process_urls_http_based(urls, output_file, min_delay, max_delay, progress_callback)
         return
     
     completed = 0
@@ -653,12 +733,12 @@ async def process_urls_concurrent(urls, output_file, min_delay, max_delay, progr
     tasks = [check_url_with_pool(url, i) for i, url in enumerate(urls)]
     await asyncio.gather(*tasks, return_exceptions=True)
 
-async def process_urls_simulation(urls, output_file, min_delay, max_delay, progress_callback):
-    """Fallback simulation processing with concurrency"""
+async def process_urls_http_based(urls, output_file, min_delay, max_delay, progress_callback):
+    """HTTP-based processing with real Google searches"""
     completed = 0
-    semaphore = asyncio.Semaphore(16)  # Higher concurrency for simulation
+    semaphore = asyncio.Semaphore(8)  # Moderate concurrency for HTTP requests
     
-    async def check_url_simulated(url, index):
+    async def check_url_http(url, index):
         nonlocal completed
         
         async with semaphore:
@@ -666,14 +746,18 @@ async def process_urls_simulation(urls, output_file, min_delay, max_delay, progr
             if progress_callback:
                 progress_callback(completed, len(urls), url)
             
-            # Simulate check
-            result = await simulate_index_check(url)
+            # Real HTTP-based check
+            result = await http_based_index_check(url)
             
             # Write result immediately
             append_result_to_csv(output_file, result)
             
-            # Faster delays for simulation
-            delay = random.uniform(0.5, 2.0)
+            # Adaptive delay based on result
+            if result['indexed']:
+                delay = random.uniform(min_delay * 0.5, min_delay * 1.0)  # Shorter for indexed
+            else:
+                delay = random.uniform(min_delay * 1.0, max_delay * 1.0)  # Longer for not indexed
+                
             await asyncio.sleep(delay)
             
             # Update progress - completed
@@ -684,7 +768,7 @@ async def process_urls_simulation(urls, output_file, min_delay, max_delay, progr
             return result
     
     # Process all URLs concurrently
-    tasks = [check_url_simulated(url, i) for i, url in enumerate(urls)]
+    tasks = [check_url_http(url, i) for i, url in enumerate(urls)]
     await asyncio.gather(*tasks, return_exceptions=True)
 
 async def run_bulk_with_progress(input_file: str, output_file: str, min_delay: int = 8, max_delay: int = 15, progress_callback=None):
