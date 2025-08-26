@@ -94,10 +94,18 @@ class IndexChecker {
         this.eventSource.onerror = (error) => {
             console.warn('EventSource error:', error);
             // Fallback to polling if SSE fails
+            this.stopMonitoring();
             this.startPolling();
         };
 
         // Also start polling as backup
+        this.startPolling();
+    }
+
+    startPolling() {
+        if (this.pollingInterval) {
+            clearInterval(this.pollingInterval);
+        }
         this.pollingInterval = setInterval(() => {
             this.pollProgress();
         }, 2000);

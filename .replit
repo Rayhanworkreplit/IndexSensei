@@ -2,7 +2,7 @@ modules = ["python-3.11"]
 
 [nix]
 channel = "stable-25_05"
-packages = ["gitFull", "openssl", "playwright-driver", "postgresql", "xcodebuild", "zlib", "chromium"]
+packages = ["alsa-lib", "at-spi2-atk", "atk", "cairo", "chromium", "cups", "dbus", "fontconfig", "gdk-pixbuf", "gitFull", "glib", "gtk3", "libglvnd", "libxkbcommon", "mesa", "nspr", "nss", "openssl", "pango", "playwright-driver", "postgresql", "xcodebuild", "xorg.libX11", "xorg.libXcomposite", "xorg.libXdamage", "xorg.libXext", "xorg.libXfixes", "xorg.libXrandr", "xorg.libxcb", "zlib"]
 
 [deployment]
 deploymentTarget = "autoscale"
