@@ -199,13 +199,13 @@ class IndexChecker {
         const noProgress = document.getElementById('noProgress');
 
         if (this.isRunning) {
-            startBtn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>Processing...';
+            startBtn.innerHTML = '<i class="fas fa-spinner fa-spin me-1"></i>High-Speed Processing...';
             startBtn.disabled = true;
             downloadBtn.style.display = 'none';
             progressSection.style.display = 'block';
             noProgress.style.display = 'none';
         } else {
-            startBtn.innerHTML = '<i class="fas fa-play me-1"></i>Start Index Check';
+            startBtn.innerHTML = '<i class="fas fa-rocket me-1"></i>Start High-Speed Check';
             startBtn.disabled = false;
             
             // Show download button if there are results

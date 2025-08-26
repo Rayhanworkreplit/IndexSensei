@@ -173,8 +173,9 @@ def start_check():
         return jsonify({'error': 'No file uploaded'}), 400
     
     # Get parameters
-    min_delay = int(request.form.get('min_delay', 8))
-    max_delay = int(request.form.get('max_delay', 15))
+    min_delay = int(request.form.get('min_delay', 2))
+    max_delay = int(request.form.get('max_delay', 5))
+    concurrency = int(request.form.get('concurrency', 6))
     
     # Reset processing status
     processing_status.update({
@@ -195,13 +196,14 @@ def start_check():
     # Start processing in background thread
     def run_checker():
         try:
-            add_log_message("Starting bulk index check...")
-            asyncio.run(checker.run_bulk_with_progress(
+            add_log_message(f"Starting high-performance bulk index check with {concurrency} concurrent workers...")
+            asyncio.run(checker.run_bulk_with_progress_fast(
                 uploaded_file, 
                 output_file, 
                 min_delay, 
                 max_delay,
-                progress_callback=update_progress
+                progress_callback=update_progress,
+                concurrency=concurrency
             ))
             processing_status['running'] = False
             add_log_message("Index check completed successfully!")

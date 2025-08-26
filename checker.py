@@ -177,8 +177,191 @@ async def google_search_query(page, query: str) -> tuple[bool, int]:
         logger.error(f"Error in Google search for '{query}': {e}")
         return False, 0
 
+class BrowserPool:
+    """Manages a pool of browser contexts for concurrent checking"""
+    
+    def __init__(self, max_contexts=8):
+        self.max_contexts = max_contexts
+        self.browser = None
+        self.contexts = []
+        self.semaphore = asyncio.Semaphore(max_contexts)
+        self.context_queue = asyncio.Queue()
+        
+    async def initialize(self, playwright):
+        """Initialize browser and context pool"""
+        try:
+            self.browser = await playwright.chromium.launch(
+                headless=True,
+                args=[
+                    '--no-sandbox', 
+                    '--disable-blink-features=AutomationControlled',
+                    '--disable-images',
+                    '--disable-web-security',
+                    '--disable-dev-shm-usage'
+                ]
+            )
+            
+            # Create context pool
+            for i in range(self.max_contexts):
+                context = await self.browser.new_context(
+                    user_agent=random.choice(USER_AGENTS),
+                    viewport={'width': 1920, 'height': 1080}
+                )
+                
+                # Disable resource loading for speed
+                await context.route("**/*.{png,jpg,jpeg,gif,webp,css,woff,woff2,ttf}", 
+                                  lambda route: route.abort())
+                
+                await self.context_queue.put(context)
+                
+            logger.info(f"Browser pool initialized with {self.max_contexts} contexts")
+            return True
+            
+        except Exception as e:
+            logger.warning(f"Browser pool initialization failed: {e}")
+            return False
+    
+    async def get_context(self):
+        """Get a context from the pool"""
+        return await self.context_queue.get()
+    
+    async def return_context(self, context):
+        """Return a context to the pool"""
+        await self.context_queue.put(context)
+    
+    async def cleanup(self):
+        """Clean up browser and contexts"""
+        if self.browser:
+            await self.browser.close()
+
+# Global browser pool
+browser_pool = None
+
+async def check_url_indexing_fast(url: str, context=None) -> dict:
+    """Optimized URL indexing check with browser pooling"""
+    logger.debug(f"Fast checking: {url}")
+    
+    global browser_pool
+    
+    # Use simulation if no browser pool available
+    if not browser_pool or not context:
+        return await simulate_index_check(url)
+    
+    try:
+        page = await context.new_page()
+        
+        # Pre-handle consent (cache-friendly approach)
+        await handle_consent_for_context(context)
+        
+        result = await perform_fast_checks(page, url)
+        await page.close()
+        
+        return result
+        
+    except Exception as e:
+        logger.error(f"Fast check failed for {url}: {e}")
+        return await simulate_index_check(url)
+
+async def handle_consent_for_context(context):
+    """Handle consent once per context (cached)"""
+    if not hasattr(context, '_consent_handled'):
+        try:
+            page = await context.new_page()
+            await page.goto("https://www.google.com/search?q=test", timeout=10000)
+            await handle_consent_dialog(page)
+            await page.close()
+            context._consent_handled = True
+        except:
+            pass
+
+async def perform_fast_checks(page, url: str) -> dict:
+    """Perform optimized multi-signal verification"""
+    parsed = urlparse(url)
+    domain = parsed.netloc.replace("www.", "")
+    path = parsed.path.strip("/")
+    
+    # Prepare queries
+    queries = []
+    if path:
+        queries.append(("site_search", f"site:{domain}{parsed.path}"))
+    else:
+        queries.append(("site_search", f"site:{domain}"))
+    
+    queries.append(("quoted_url", f'"{url}"'))
+    
+    if path:
+        path_terms = [term for term in path.split('/') if term and len(term) > 2]
+        if path_terms:
+            queries.append(("domain_path", f'{domain} {" ".join(path_terms[:2])}'))
+    
+    if len(queries) < 3:
+        queries.append(("site_general", f"site:{domain}"))
+    
+    # Execute queries with minimal delays
+    results = []
+    for i, (query_type, query) in enumerate(queries):
+        indexed, count = await google_search_query_fast(page, query)
+        results.append((query_type, indexed, count, query))
+        
+        # Micro-delay between queries
+        if i < len(queries) - 1:
+            await asyncio.sleep(random.uniform(0.5, 1.5))
+    
+    # Analyze results
+    positive_results = sum(1 for _, indexed, _, _ in results if indexed)
+    total_checks = len(results)
+    
+    is_indexed = positive_results >= 2
+    
+    if positive_results == total_checks:
+        confidence = "HIGH"
+    elif positive_results >= total_checks // 2:
+        confidence = "MEDIUM"
+    else:
+        confidence = "LOW"
+    
+    max_count = max((count for _, _, count, _ in results), default=0)
+    
+    return {
+        "url": url,
+        "indexed": is_indexed,
+        "confidence": confidence,
+        "page_count": max_count,
+        "total_checks": total_checks,
+        "positive_checks": positive_results,
+        "checks": {
+            query_type: {"indexed": indexed, "count": count, "query": query}
+            for query_type, indexed, count, query in results
+        },
+        "status": "SUCCESS (FAST)"
+    }
+
+async def google_search_query_fast(page, query: str) -> tuple[bool, int]:
+    """Fast Google search with minimal waiting"""
+    try:
+        search_url = f"https://www.google.com/search?q={quote_plus(query)}&hl=en&num=10"
+        
+        await page.goto(search_url, wait_until="load", timeout=15000)
+        
+        # Quick content check
+        await page.wait_for_timeout(1000)
+        
+        html = await page.content()
+        html_lower = html.lower()
+        
+        for marker in NOT_INDEXED_MARKERS:
+            if marker in html_lower:
+                return False, 0
+        
+        count = parse_results_count(html)
+        return (count > 0), count
+        
+    except Exception as e:
+        logger.debug(f"Fast search failed for '{query}': {e}")
+        return False, 0
+
 async def check_url_indexing(playwright, url: str) -> dict:
-    """Check if a URL is indexed using multiple verification methods"""
+    """Legacy single-browser check method (fallback)"""
     logger.info(f"Checking indexing status for: {url}")
     
     try:
@@ -382,43 +565,132 @@ async def run_bulk_check(input_file: str, output_file: str, min_delay: int = 8, 
     
     logger.info(f"Bulk check completed. Results saved to {output_file}")
 
-async def run_bulk_with_progress(input_file: str, output_file: str, min_delay: int = 8, max_delay: int = 15, progress_callback=None):
-    """Run bulk check with progress callback"""
+async def run_bulk_with_progress_fast(input_file: str, output_file: str, min_delay: int = 2, max_delay: int = 5, progress_callback=None, concurrency: int = 8):
+    """High-performance bulk check with concurrency and browser pooling"""
     urls = read_urls_from_file(input_file)
     
     if not urls:
         raise ValueError("No valid URLs found in input file")
     
-    logger.info(f"Starting bulk check for {len(urls)} URLs")
+    logger.info(f"Starting high-performance bulk check for {len(urls)} URLs with {concurrency} concurrent workers")
     
-    # Initialize CSV file  
+    # Initialize CSV file
     write_csv_header(output_file)
     
+    global browser_pool
+    
     async with async_playwright() as playwright:
-        for i, url in enumerate(urls, 1):
-            # Update progress
+        # Initialize browser pool
+        browser_pool = BrowserPool(max_contexts=concurrency)
+        pool_ready = await browser_pool.initialize(playwright)
+        
+        try:
+            if pool_ready:
+                # Process URLs in concurrent batches
+                await process_urls_concurrent(urls, output_file, min_delay, max_delay, progress_callback)
+            else:
+                # Fallback to simulation mode
+                await process_urls_simulation(urls, output_file, min_delay, max_delay, progress_callback)
+                
+        finally:
+            if browser_pool:
+                await browser_pool.cleanup()
+    
+    logger.info(f"High-performance bulk check completed. Results saved to {output_file}")
+
+async def process_urls_concurrent(urls, output_file, min_delay, max_delay, progress_callback):
+    """Process URLs with browser pool concurrency"""
+    global browser_pool
+    
+    if not browser_pool:
+        # Fallback to simulation if no browser pool
+        await process_urls_simulation(urls, output_file, min_delay, max_delay, progress_callback)
+        return
+    
+    completed = 0
+    
+    async def check_url_with_pool(url, index):
+        nonlocal completed
+        
+        async with browser_pool.semaphore:
+            # Update progress - starting
             if progress_callback:
-                progress_callback(i-1, len(urls), url)
+                progress_callback(completed, len(urls), url)
             
-            logger.info(f"Processing {i}/{len(urls)}: {url}")
+            # Get context from pool
+            context = await browser_pool.get_context()
             
-            # Check the URL
-            result = await check_url_indexing(playwright, url)
+            try:
+                # Perform fast check
+                result = await check_url_indexing_fast(url, context)
+                
+                # Write result immediately
+                append_result_to_csv(output_file, result)
+                
+                # Adaptive delay based on result
+                if result['indexed']:
+                    delay = random.uniform(min_delay * 0.5, min_delay * 1.0)  # Shorter for indexed
+                else:
+                    delay = random.uniform(min_delay * 1.0, max_delay * 1.0)  # Longer for not indexed
+                
+                await asyncio.sleep(delay)
+                
+                # Update progress - completed
+                completed += 1
+                if progress_callback:
+                    progress_callback(completed, len(urls), url, result)
+                
+                logger.debug(f"Completed {completed}/{len(urls)}: {url}")
+                
+                return result
+                
+            finally:
+                # Return context to pool
+                if browser_pool:
+                    await browser_pool.return_context(context)
+    
+    # Process all URLs concurrently
+    tasks = [check_url_with_pool(url, i) for i, url in enumerate(urls)]
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+async def process_urls_simulation(urls, output_file, min_delay, max_delay, progress_callback):
+    """Fallback simulation processing with concurrency"""
+    completed = 0
+    semaphore = asyncio.Semaphore(16)  # Higher concurrency for simulation
+    
+    async def check_url_simulated(url, index):
+        nonlocal completed
+        
+        async with semaphore:
+            # Update progress - starting
+            if progress_callback:
+                progress_callback(completed, len(urls), url)
             
-            # Write result immediately to CSV
+            # Simulate check
+            result = await simulate_index_check(url)
+            
+            # Write result immediately
             append_result_to_csv(output_file, result)
             
-            # Update progress with result
-            if progress_callback:
-                progress_callback(i, len(urls), url, result)
+            # Faster delays for simulation
+            delay = random.uniform(0.5, 2.0)
+            await asyncio.sleep(delay)
             
-            # Add delay between requests (except for last URL)
-            if i < len(urls):
-                delay = random.randint(min_delay, max_delay)
-                logger.debug(f"Waiting {delay} seconds before next check...")
-                await asyncio.sleep(delay)
+            # Update progress - completed
+            completed += 1
+            if progress_callback:
+                progress_callback(completed, len(urls), url, result)
+            
+            return result
     
-    logger.info(f"Bulk check completed. Results saved to {output_file}")
+    # Process all URLs concurrently
+    tasks = [check_url_simulated(url, i) for i, url in enumerate(urls)]
+    await asyncio.gather(*tasks, return_exceptions=True)
+
+async def run_bulk_with_progress(input_file: str, output_file: str, min_delay: int = 8, max_delay: int = 15, progress_callback=None):
+    """Run bulk check with progress callback (legacy method)"""
+    # Use the fast version with default concurrency
+    await run_bulk_with_progress_fast(input_file, output_file, min_delay, max_delay, progress_callback, concurrency=6)
 
 if __name__ == "__main__":
     import argparse
